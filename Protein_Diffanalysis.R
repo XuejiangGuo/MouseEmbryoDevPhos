@@ -1,0 +1,384 @@
+library(dplyr)
+library(openxlsx)
+library(ggplot2)
+library(ggsci)
+library(stringr)
+library(ggridges)
+library(corrplot)
+library(hrbrthemes)
+library(DescTools)
+library(ComplexHeatmap)
+library(dendextend)
+library(RColorBrewer)
+library(circlize)
+
+############pro########################
+rawdata <-  read.csv('../data/Rawdata/proteinGroupsannotation.txt', sep='\t',
+                     check.names = F,stringsAsFactors = F)
+
+Types <- c('MII', '1cell', '2cell', '4cell', 'Morula', 'B')
+an_col <- data.frame(Channle_id = sprintf('Reporter intensity corrected %d', 1:18), 
+                     Sample_id = paste(rep(Types, times=3), rep(1:3, each=length(Types)), sep='_'), 
+                     Type = rep(Types, times=3))
+an_col$Type <- factor(an_col$Type, levels = Types)
+an_col <- an_col[order(an_col$Type), ]
+write.csv(an_col, file = '../data/Rawdata/an_col.csv', row.names = FALSE)
+
+IMF_id <- c("Protein.ISOID", "ENSEMBL", 
+            "ENTREZID", "SYMBOL", "GENENAME",
+            'Protein IDs', 'Majority protein IDs',
+            'Peptides', 'Razor + unique peptides',
+            'Unique peptides', 'Sequence coverage [%]', 
+            'Unique + razor sequence coverage [%]',
+            'Unique sequence coverage [%]','id')
+RIC_id <- an_col$Channle_id
+
+
+data <- rawdata[which(rawdata$`Potential contaminant` != '+' &
+                        rawdata$Reverse != '+' & 
+                        rawdata$`Unique peptides` >= 1 &
+                        apply(rawdata[,RIC_id], 1, sum) != 0), ]
+
+
+imf <- data[, IMF_id]
+names(imf)[names(imf) == 'Protein.ISOID'] <- 'ProteinID'
+imf$`>>ProteinRawExpression` <- '>>ProteinRawExpression'
+
+
+rawexprs <- data[ , an_col$Channle_id]
+colnames(rawexprs) <- an_col$Sample_id
+exprs <- sweep(rawexprs, 1, rowMeans(rawexprs), FUN = '/')
+colnames(rawexprs) <- paste('Raw', an_col$Sample_id, sep = '_')
+
+
+
+###########################Diff################################
+
+
+getmean <- function(name)(rowMeans(exprs[, an_col[which(an_col$Type==name), 'Sample_id']]))
+
+result <- NULL
+for (i in levels(an_col$Type)){
+  result[paste0(i, '_mean')] <- list(getmean(i))
+}
+result <-data.frame(result, check.names = F)
+
+levels(an_col$Type)
+
+
+
+#####################p.adjust_test###########################
+
+diffanalysis_ttest <- function(result, exprs, an_col,
+                               typeA, typeB,
+                               sigval=0.05, fc=1.5, sig='qvalue'){
+  
+  
+  typeA_idx <- which(an_col$Sample_id == an_col[which(an_col$Type == typeA), 'Sample_id'])
+  typeB_idx <- which(an_col$Sample_id == an_col[which(an_col$Type == typeB), 'Sample_id'])
+  
+  
+  foldchange <- function(x, y)(sign(log2(x/y))* (2 ^ abs(log2(x /y))))
+  getpvalue <- function(x)(t.test(x[typeA_idx], x[typeB_idx],
+                                  var.equal = T, paired = F)[["p.value"]])
+  
+  FC = sprintf('FoldChange(%s/%s)', typeA, typeB)
+  p = sprintf('pvalue(%s/%s)', typeA, typeB)
+  q = sprintf('p.adjust(%s/%s)', typeA, typeB)
+  d = sprintf('Diff(%s/%s)', typeA, typeB)
+  r = sprintf('Regulation(%s/%s)', typeA, typeB)
+  
+  result[, FC] = foldchange(result[, paste0(typeA, '_mean')],
+                            result[, paste0(typeB, '_mean')])
+  result[, p] = apply(exprs,1,getpvalue)
+  
+  if (sig == 'pvalue'){
+    
+    result[,d] = 'NO'
+    result[which(result[,p] < sigval & abs(result[,FC]) > fc), d] = 'YES'
+    print(table(result[,d]))
+    result[,r] = 'No significance'
+    result[which(result[,p] < sigval & result[,FC] > fc), r] = 'Up-regulated'
+    result[which(result[,p] < sigval & result[,FC] < -fc), r] = 'Down-regulated'
+    print(table(result[,r]))
+    return(result)
+  }
+  
+  if (sig == 'qvalue'){
+    q = sprintf('p.adjust(%s/%s)', typeA, typeB)
+    result[, q] = p.adjust(result[, p], method = 'BH')
+    result[,d] = 'NO'
+    # result[which(result[,q] < qval, d] = 'YES'
+    result[which(result[,q] < sigval & abs(result[,FC]) > fc), d] = 'YES'
+    print(table(result[,d]))
+    result[,r] = 'No significance'
+    result[which(result[,q] < sigval & result[,FC] > fc), r] = 'Up-regulated'
+    result[which(result[,q] < sigval & result[,FC] < -fc), r] = 'Down-regulated'
+    print(table(result[,r]))
+    return(result)
+  }
+}
+
+
+sigval = 0.05
+fc=1.5
+levels(an_col$Type)
+
+
+typeA <- levels(an_col$Type)[2]
+typeB <- levels(an_col$Type)[1]
+
+result <- diffanalysis_ttest(result, exprs, an_col,
+                             typeA, typeB,
+                             sigval = sigval, fc=fc,
+                             sig = 'qvalue')
+
+
+typeA <- levels(an_col$Type)[3]
+typeB <- levels(an_col$Type)[2]
+
+result <- diffanalysis_ttest(result, exprs, an_col,
+                             typeA, typeB,
+                             sigval = sigval, fc=fc,
+                             sig = 'qvalue')
+
+typeA <- levels(an_col$Type)[4]
+typeB <- levels(an_col$Type)[3]
+
+result <- diffanalysis_ttest(result, exprs, an_col,
+                             typeA, typeB,
+                             sigval = sigval, fc=fc,
+                             sig = 'qvalue')
+
+typeA <- levels(an_col$Type)[5]
+typeB <- levels(an_col$Type)[4]
+
+result <- diffanalysis_ttest(result, exprs, an_col,
+                             typeA, typeB,
+                             sigval = sigval, fc=fc,
+                             sig = 'qvalue')
+
+typeA <- levels(an_col$Type)[6]
+typeB <- levels(an_col$Type)[5]
+
+result <- diffanalysis_ttest(result, exprs, an_col,
+                             typeA, typeB,
+                             sigval = sigval, fc=fc,
+                             sig = 'qvalue')
+
+
+result$`Diff(test)` <- 'NO'
+result[which(result$`Diff(1cell/MII)`== 'YES' |
+               result$`Diff(2cell/1cell)` == 'YES' |
+               result$`Diff(4cell/2cell)` == 'YES' |
+               result$`Diff(Morula/4cell)` == 'YES'|
+               result$`Diff(B/Morula)` == 'YES'),   'Diff(test)'] <- 'YES'
+
+table(result$`Diff(test)`)
+
+result$`>>ProteinANOVAResult` <- '>>ProteinANOVAResult'
+
+
+######anova##########
+
+anova <- function(x){
+  df <- data.frame(value = x, group=an_col$Type)
+  fit <- aov(value~group,data=df)
+  out <- PostHocTest(fit, method="hsd")[["group"]][, 'pval']
+  names(out) <- as.character(lapply(names(out), function(x)(sprintf('PostHoc(%s)', x))))
+  out['ANOVA_pvalue'] <- summary(fit)[[1]][["Pr(>F)"]][1]
+  return(out)
+}
+
+
+result <- cbind(result, data.frame(t(apply(exprs, 1, anova)), check.names = F))
+result$`ANOVA_p.adjust` = p.adjust(result$ANOVA_pvalue, method = 'BH')
+
+df_mean <- result[, paste0(unique(an_col$Type), '_mean')]
+result$`FoldChange(Max/Min)` <- apply(df_mean, 1, max) / apply(df_mean, 1, min)
+
+
+qval <- 0.05
+fc <- 2
+result$Diff <- 'NO'
+result[which(result$`FoldChange(Max/Min)` > fc &
+               result$ANOVA_p.adjust < qval), 'Diff'] <- 'YES'
+table(result$Diff)
+
+
+
+
+# result$Stage_Enrich <- 'NO'
+# maxid <- apply(result[,c(1:length(levels(an_col$Type)))], 1, which.max)
+# 
+# for (i in unique(maxid)){
+#   result[which(result$ANOVA_p.adjust < 0.05 & maxid == i),
+#          'Stage_Enrich'] = sprintf('Enriched(%s)', levels(an_col$Type)[i])
+# }
+# table(result$Stage_Enrich)
+
+rawdata$`>>ProteinTestResult` <- '>>ProteinTestResult'
+output<- cbind(rawdata, result)
+output$`>>Annotaion` <- '>>Annotaion'
+
+
+write.csv(output, '../data/ProteinID_data/ProteinID_Diffanalysis(p.adjust0.05_fc2).csv',
+          na = '',row.names = F)
+
+
+
+###########################plotPCA################################
+
+rawdata <- read.csv('../data/Protein_data/Protein_Diffanalysis(p.adjust0.05_fc2).csv',
+                    check.names = F, stringsAsFactors = F)
+
+
+
+
+
+exprs <- rawdata[ , an_col$Sample_id]
+
+an_cols <- an_col
+plotPCA <- function(data, an_cols, sc=FALSE){
+  an_col <- an_cols[which(an_cols$Sample_id %in% colnames(data)),]
+  an_col$Type <- factor(an_col$Type)
+  exprs<- data[an_col$Sample_id]
+  pca <-prcomp(t(exprs), scale. = F)
+  PC = round(pca$sdev **2 / sum(pca$sdev ** 2) *100, 2)
+  df <- data.frame(Type = an_col$Type, 
+                   PC1 = pca$x[, 1], 
+                   PC2 = pca$x[, 2],
+                   PC3 = pca$x[, 3], 
+                   PC4 = pca$x[, 4])
+  
+  gpca = ggplot() +
+    geom_smooth( df[-c(1:6),],mapping = aes(x=PC1, y=PC2), method = "loess",
+                 linewidth=0.5,
+                 color = "black",
+                 fill = "white") +
+    # geom_smooth( df[c(2, 7,8,9),],mapping = aes(x=PC1, y=PC2), method = "loess",
+    #             linewidth=0.5,
+    #             color = "black",
+    #             fill = "white") +
+    geom_point(df,mapping = aes(x=PC1,  y=PC2, color=Type), size=2) + 
+    scale_color_npg() +
+    theme_bw()+ theme(panel.grid=element_blank()) +
+    theme(plot.title=element_text(hjust=0.5))+ 
+    theme(plot.title = element_text(color="black", size=11),
+          axis.title.x = element_text(color="black", size=11),
+          axis.title.y = element_text(color="black", size=11))+
+    theme(axis.text.x = element_text(color="black",size=9),
+          axis.text.y = element_text( color="black",size=9))+
+    # theme(legend.position=c(0.8, 0.2)) + 
+    labs(# title = 'PCA', 
+      x = paste0('PC1 (', PC[1], '%)'),
+      y = paste0('PC2 (', PC[2], '%)')) +
+    ylim(-22, 20) + 
+    theme(aspect.ratio = 1)
+  gpca
+  
+  return(gpca)
+}
+gpca <- plotPCA(exprs, an_col,sc=F)
+gpca
+
+ggsave(gpca, filename = '../data/Protein_data/Protein_PCA.pdf',
+       width = 5, height = 5)
+
+######################Intensity###################################
+an_col$Raw_Sample_id <- paste0('Raw_', an_col$Sample_id)
+rawexprs <- dplyr::select(rawdata, an_col$Raw_Sample_id)
+
+logexprs <- log10(rawexprs)
+lexprs <- NULL
+for (i in 1:ncol(logexprs)){
+  lexprs <- c(lexprs, logexprs[,i])
+}
+
+lexprs1 <- data.frame(Value = lexprs)
+
+
+
+gi <- ggplot(lexprs1, aes(x=Value)) +
+  geom_histogram( binwidth=0.1, fill="#69b3a2", color="#e9ecef", alpha=0.9) +
+  theme_bw()+ theme(panel.grid=element_blank()) +
+  theme(plot.title = element_text(color="black", size=11),
+        axis.title.x = element_text(color="black", size=11),
+        axis.title.y = element_text(color="black", size=11))+
+  theme(axis.text.x = element_text(color="black",size=9),
+        axis.text.y = element_text( color="black",size=9),
+        legend.position = "none")+
+  labs(x = 'Log10(Intensity)', y = 'Number of Proteins') +
+  theme(aspect.ratio = 0.9)
+gi
+
+ggsave(gi, file = '../data/Protein_data/Protein_Intensity.pdf',
+       height = 5, width = 6)
+
+
+# pdf('../data/Protein_data/Protein_Intensity.pdf', 
+#     height = 5, width = 7)
+# hist(lexprs,breaks = 51, col=rgb(1, 0,0,0.6) ,
+#      border='white', freq = F, 
+#      main='',xlab="Log10(Intensity)")
+# # lines(density(lexprs), col = "red")
+# dev.off()
+
+
+###############CV################
+exprs <- dplyr::select(rawdata, an_col$Sample_id)
+
+calc_cv <- function(df)(apply(df, 1, sd, na.rm = TRUE) / rowMeans(df, na.rm = TRUE) * 100)
+
+df_CV <- NULL
+for (i in unique(an_col$Type)) {
+  df_CV <- rbind(df_CV, data.frame(Type = i,
+                                   CV = calc_cv(exprs[,an_col[which(an_col$Type == i),
+                                                              'Sample_id']])))
+}
+
+df_CV$Type <- factor(df_CV$Type, levels = levels(an_col$Type))
+gcv <- ggplot(df_CV, aes(x = Type, y=CV, fill=Type)) + 
+  geom_boxplot(alpha = 0.7, outlier.size=0.5) + 
+  scale_fill_npg() +scale_y_continuous(limits=c(0,50)) +
+  theme_bw()+ theme(panel.grid=element_blank()) +
+  theme(plot.title = element_text(color="black", size=11),
+        axis.title.x = element_text(color="black", size=11),
+        axis.title.y = element_text(color="black", size=11))+
+  theme(axis.text.x = element_text(color="black",size=9),
+        axis.text.y = element_text( color="black",size=9),
+        legend.position = "none")+
+  labs(y = 'Coefficient of variation (%)', x = 'Type') +
+  theme(aspect.ratio = 1.2)
+
+gcv
+
+ggsave(gcv, filename = '../data/Protein_data/Protein_CV.pdf',
+       width = 5, height = 5)
+
+
+##################Corr#########################
+# exprs_mean <- rawdata[,paste0(unique(an_col$Type), '_mean')]
+
+exprs <- rawdata[which(rawdata$Diff == "YES"),an_col$Sample_id]
+corr <- cor(t(scale(t(exprs))))
+
+pdf(file="../data/Protein_data/Protein_Corr.pdf",
+    height =9, width = 10)
+
+hmcol<- rev(colorRampPalette(brewer.pal(9,"RdBu"))(100))
+
+corrplot(corr, tl.col='black',is.corr = FALSE,
+         addCoef.col=1,
+         rect.col=0,
+         method = "color",
+         # order = 'hclust', 
+         # hclust.method = 'ward.D2', addrect = 4,
+         # hclust.method = "complete",
+         col= hmcol,
+         tl.pos="lt", number.cex = .8,
+         col.lim=c(min(corr),max(corr)))
+
+dev.off()
+
+
